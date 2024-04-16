@@ -105,6 +105,10 @@ for JOBID in $JOBIDS; do
         esac
         TEST_DRIVER=$(xmllint --xpath "string(//recipe[$TEST_SIDE]//param[@name='NIC_DRIVER']/@value)" dw/job.orig.xml)
     fi
+    if [ -z TEST_DRIVER ] ; then
+        echo "The driver of job $JOBID is null"
+        continue
+    fi
     PREFIX=${NVR%%-*}
     SUFFIX=${NVR#*-}
     NEW_NVR="${PREFIX}-$TEST_DRIVER-${SUFFIX}"
@@ -114,7 +118,7 @@ for JOBID in $JOBIDS; do
 
     retries=0
     while [ $? -ne 0 ] && [ $retries -lt $MAX_RETRIES ] ; do
-        sleep 20
+        sleep 60
         (( retries++ ))
         publish_datawarehouse "$NEW_NVR" "$CHECKOUTID"
     done
