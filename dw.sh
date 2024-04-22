@@ -79,7 +79,11 @@ while true; do
 	esac
 done
 
-[ -d dw ] || mkdir dw
+if [ -d dw ] ; then
+    rm -rf dw/*
+else
+    mkdir -p dw
+fi
 
 if [[ $UPDATE == true ]] || ! podman inspect -f '{{.RepoTags}}' $IMAGE > /dev/null; then
     podman image pull $IMAGE
@@ -88,7 +92,6 @@ fi
 if [ -z "$JOBIDS" ]; then
     JOBIDS=$(bkr job-list "${OPTS[@]}" --format list)
 fi
-
 
 for JOBID in $JOBIDS; do
     bkr job-results "$JOBID" > dw/job.orig.xml
@@ -106,7 +109,7 @@ for JOBID in $JOBIDS; do
         TEST_DRIVER=$(xmllint --xpath "string(//recipe[$TEST_SIDE]//param[@name='NIC_DRIVER']/@value)" dw/job.orig.xml)
     fi
     if [ -z TEST_DRIVER ] ; then
-        echo "The driver of job $JOBID is null"
+        echo "Error: skip $JOBID because job driver is NULL!!!"
         continue
     fi
     PREFIX=${NVR%%-*}
@@ -114,25 +117,20 @@ for JOBID in $JOBIDS; do
     NEW_NVR="${PREFIX}-$TEST_DRIVER-${SUFFIX}"
 
     xmllint --format dw/job.orig.xml | sed 's/http.*#//;s/git.*#//' > dw/job.xml
-    publish_datawarehouse "$NEW_NVR" "$CHECKOUTID"
-
     retries=0
-    while [ $? -ne 0 ] && [ $retries -lt $MAX_RETRIES ] ; do
+    while ! publish_datawarehouse "$NEW_NVR" "$CHECKOUTID" ; do
         sleep 60
         (( retries++ ))
-        publish_datawarehouse "$NEW_NVR" "$CHECKOUTID"
+        if [ $retries -eq $MAX_RETRIES ]; then
+            break
+        fi
     done
 
     [ $retries -eq $MAX_RETRIES ] && {
-        echo "publish datawarehouse failed - stopping publishing data"
+        echo "Error: skip $JOBID because publish datawarehouse failed!!!"
         break
     }
 done
 
 rm -rf dw/*
-
-if [ $? -eq 0 ] ; then
-    echo "DataWarehouse link: https://datawarehouse.cki-project.org/kcidb/checkouts/bkr2kcidb:${CHECKOUTID}"
-else
-    echo "DataWarehouse Failed"
-fi
+echo "DataWarehouse link: https://datawarehouse.cki-project.org/kcidb/checkouts/bkr2kcidb:${CHECKOUTID}"
