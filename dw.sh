@@ -44,6 +44,7 @@ Usage()
         --side              test side
 
     Examples:
+        sh dw.sh --checkoutid RHEL9.4_RC --nvr kernel-5.14.0-427.11.1.el9_4 --wb RHEL9.4_RC --owner liali --side server
         sh dw.sh --checkoutid 13223r4 --nvr kernel-5.14.0-284.57.1.el9_2 --job "J:9065232 J:9065233" --driver i40e
 	END
 }
@@ -79,11 +80,20 @@ while true; do
 	esac
 done
 
-if [ -d dw ] ; then
-    rm -rf dw/*
-else
-    mkdir -p dw
+if ! rpm -qa | grep podman > /dev/null || \
+   ! rpm -qa | grep python3-qpid-proton > /dev/null || \
+   ! rpm -qa | grep qpid-proton-c > /dev/null ; then
+     echo "Need install package, 'dnf install -y podman python3-qpid-proton qpid-proton-c'"
+     exit
 fi
+
+if [ ! -d "$KCI_DIR" ] ; then
+     echo "Need clone kernel-ci, 'git clone git@gitlab.cee.redhat.com:kernel-qe/kernel-ci.git'"
+     exit
+fi
+
+[ -d dw ] && rm -rf dw
+mkdir dw
 
 if [[ $UPDATE == true ]] || ! podman inspect -f '{{.RepoTags}}' $IMAGE > /dev/null; then
     podman image pull $IMAGE
@@ -132,5 +142,5 @@ for JOBID in $JOBIDS; do
     }
 done
 
-rm -rf dw/*
+rm -rf dw
 echo "DataWarehouse link: https://datawarehouse.cki-project.org/kcidb/checkouts/bkr2kcidb:${CHECKOUTID}"
