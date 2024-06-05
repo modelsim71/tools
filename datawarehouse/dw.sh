@@ -6,7 +6,7 @@ CONTACT="network-qe@redhat.com"
 KCI_DIR="/home/xudu/kernel-ci"
 IMAGE="registry.gitlab.com/redhat/centos-stream/tests/kernel/kernel-qe-tools/kernel-qe-tools:production"
 OPTS=()
-MAX_RETRIES=5
+MAX_RETRIES=2
 
 #-- functions ----
 publish_datawarehouse()
@@ -129,7 +129,7 @@ for JOBID in $JOBIDS; do
     xmllint --format dw/job.orig.xml | sed 's/http.*#//;s/git.*#//' > dw/job.xml
     retries=0
     while ! publish_datawarehouse "$NEW_NVR" "$CHECKOUTID" ; do
-        sleep 60
+        sleep 300
         (( retries++ ))
         if [ $retries -eq $MAX_RETRIES ]; then
             break
@@ -138,7 +138,7 @@ for JOBID in $JOBIDS; do
 
     [ $retries -eq $MAX_RETRIES ] && {
         echo "Error: skip $JOBID because publish datawarehouse failed!!!"
-        break
+        continue 
     }
 done
 
