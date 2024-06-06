@@ -21,7 +21,8 @@ BASE_PATH = os.getcwd()
 DATA_PATH = os.path.join(BASE_PATH, "data")
 ETC_PATH = os.path.join(BASE_PATH, "etc")
 CONF_PATH = os.path.join(BASE_PATH, "config")
-OUPUT_FILE = "output.json"
+output = "output.json"
+OUPUT_FILE = os.path.join(DATA_PATH, output)
 
 IMAGE = "registry.gitlab.com/redhat/centos-stream/tests/kernel/kernel-qe-tools/kernel-qe-tools:production"
 # Service account cert and key required to send the message
@@ -45,7 +46,7 @@ def wrap_retry(max_times=3, seconds=1):
                         time.sleep(seconds)
                     else:
                         traceback.print_exc()
-                        return 1
+                        return 0
 
         return wrapper
 
@@ -108,10 +109,10 @@ def publish_umb(checkout, outfile):
         msg_body = f.read()
 
     if sender.send(Message(properties=msg_prop, body=msg_body), timeout=60):
-        rc = 0
+        rc = 1
         print(f"publish {checkout} to datawarehouse successfully")
     else:
-        rc = 1
+        rc = 0
         print(f"publish {checkout} to datawarehouse failed")
 
     close_umb(conn)
@@ -131,7 +132,6 @@ def parse_config(file):
                     m = re.match(r"(-\s)?(/kernel/networking/[^:\s]+)", line)
                     if not m:
                         continue
-                    print(m)
                     case = m.group(2)
                     m = re.search(r"testside:\s*(\w+)", line)
                     if m and m.group(1).strip(",") == "client":
@@ -142,6 +142,7 @@ def parse_config(file):
     return conf
 
 
+@wrap_retry(3, 10)
 def bkrjob_2_kcidb(job, nvr, checkout, driver, cases):
     test_side = 1
 
@@ -172,7 +173,7 @@ def bkrjob_2_kcidb(job, nvr, checkout, driver, cases):
 
     cmd = (
         f"podman run -v {DATA_PATH}:/output:Z -w /output --rm {IMAGE} bkr2kcidb "
-        f"create --nvr {test_nvr} --contact network-qe@redhat.com -i ./job.xml -c {checkout} -o ./{OUPUT_FILE}"
+        f"create --nvr {test_nvr} --contact network-qe@redhat.com -i ./job.xml -c {checkout} -o ./{output}"
     )
     rc, _ = command(cmd)
     if not rc:
@@ -203,6 +204,8 @@ def cleanup():
 if __name__ == "__main__":
     if not os.path.exists(DATA_PATH):
         os.makedirs(DATA_PATH)
+    else:
+        cleanup()
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--checkout", dest="checkout", required=True, type=str)
@@ -234,8 +237,7 @@ if __name__ == "__main__":
 
     cnt = 0
     for job in jobs:
-        cnt += bkrjob_2_kcidb(job, nvr, checkout, driver, conf["testcase"])
-        if cnt > 10 or job == jobs[-1]:
+        bkrjob_2_kcidb(job, nvr, checkout, driver, conf["testcase"])
+        if os.path.exists(OUPUT_FILE) and os.path.getsize(OUPUT_FILE) > 8 * 1024 * 1024:
             publish_umb(checkout, os.path.join(DATA_PATH, OUPUT_FILE))
             cleanup()
-            cnt = 0
