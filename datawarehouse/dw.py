@@ -125,14 +125,19 @@ def parse_config(file):
 
     conf["testcase"] = {}
     if content["testcase"]:
-        for case in content["testcase"]:
-            with open(file=case, mode="r", encoding="utf-8") as f:
+        for test in content["testcase"]:
+            with open(file=test, mode="r", encoding="utf-8") as f:
                 for line in f.readlines():
-                    case, side = line.split()[0].strip(":"), 1
-                    pattern = r"testside:\s*(\w+)"
+                    m = re.match(r"(-\s)?(/kernel/networking/[^:\s]+)", line)
+                    if not m:
+                        continue
+                    print(m)
+                    case = m.group(2)
                     m = re.search(r"testside:\s*(\w+)", line)
                     if m and m.group(1).strip(",") == "client":
                         side = 2
+                    else:
+                        side = 1
                     conf["testcase"].setdefault(case, side)
     return conf
 
