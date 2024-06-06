@@ -1,0 +1,4 @@
+testcase:
+  - /home/xudu/work/kernel/networking/tools/job_scheduler/list/nic_driver.list
+  - /home/xudu/work/kernel/networking/tools/job_scheduler/list/layered-offload.list
+  - /home/xudu/work/kernel/networking/tools/job_scheduler/list/layered-protocol.list

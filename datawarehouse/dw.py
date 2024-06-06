@@ -3,6 +3,7 @@ import os
 import re
 import sys
 import time
+import yaml
 import argparse
 import subprocess
 import traceback
@@ -15,18 +16,17 @@ from proton import SSL as pSSL
 import OpenSSL.SSL
 from OpenSSL import crypto
 
-# from dw_publish import sender, conn
-
 # environment
 BASE_PATH = os.getcwd()
 DATA_PATH = os.path.join(BASE_PATH, "data")
-CONF_PATH = os.path.join(BASE_PATH, "etc")
+ETC_PATH = os.path.join(BASE_PATH, "etc")
+CONF_PATH = os.path.join(BASE_PATH, "config")
 
 IMAGE = "registry.gitlab.com/redhat/centos-stream/tests/kernel/kernel-qe-tools/kernel-qe-tools:production"
 # Service account cert and key required to send the message
-CERT = os.path.join(CONF_PATH, "kernel-qe.crt")
-KEY = os.path.join(CONF_PATH, "kernel-qe.key")
-CACERT = os.path.join(CONF_PATH, "2022-IT-Root-CA.pem")
+CERT = os.path.join(ETC_PATH, "kernel-qe.crt")
+KEY = os.path.join(ETC_PATH, "kernel-qe.key")
+CACERT = os.path.join(ETC_PATH, "2022-IT-Root-CA.pem")
 # UMB message topic to send DataWarehouse results
 TOPIC = "topic://VirtualTopic.eng.cki.results"
 
@@ -39,6 +39,7 @@ def wrap_retry(max_times=3, seconds=1):
                 try:
                     return func(self, *args, **kwargs)
                 except Exception as e:
+                    traceback.print_exc()
                     if cnt < (max_times - 1):
                         time.sleep(seconds)
                     else:
@@ -103,77 +104,125 @@ def publish_umb(sender, checkout, outfile, job):
         msg_body = f.read()
 
     if sender.send(Message(properties=msg_prop, body=msg_body)):
-        print(f"DataWarehouse {job} results UMB message sentsuccessfully")
+        print(f"{job} publish to datawarehouse sentsuccessfully")
     else:
-        print(f"DataWarehouse {job} results UMB message failed to send")
+        print(f"{job} publish to datawarehouse sentfailed")
 
 
-parser = argparse.ArgumentParser()
-parser.add_argument("--checkout", dest="checkout", required=True, type=str)
-parser.add_argument("--nvr", dest="nvr", required=True, type=str)
-parser.add_argument("--job", dest="job", required=False, nargs="+")
-parser.add_argument("--wb", dest="wb", required=False, type=str)
-parser.add_argument("--owner", dest="owner", required=False, type=str)
-parser.add_argument("--driver", dest="driver", required=False, type=str)
-parser.add_argument("--side", dest="side", required=False, type=str)
-parser.add_argument("--update", action="store_true", required=False)
+def parse_config(file):
+    conf = {}
+    with open(file=file, mode="r", encoding="utf-8") as f:
+        content = yaml.load(stream=f.read(), Loader=yaml.FullLoader)
 
-args = parser.parse_args()
+    conf["testcase"] = {}
+    for case in content["testcase"]:
+        with open(file=case, mode="r", encoding="utf-8") as f:
+            for line in f.readlines():
+                case, side = line.split()[0].strip(":"), 1
+                pattern = r"testside:\s*(\w+)"
+                m = re.search(r"testside:\s*(\w+)", line)
+                if m and m.group(1).strip(",") == "client":
+                    side = 2
+                conf["testcase"].setdefault(case, side)
+    return conf
 
-checkout = args.checkout
-nvr = args.nvr
 
-rc, _ = command(f"podman inspect -f '{{.RepoTags}}' {IMAGE}")
-if rc or args.update:
-    command(f"podman image pull {IMAGE}")
+def publish_job_to_datawarehouse(job, nvr, checkout, driver, cases, sender):
+    test_side = 1
 
-if not args.driver:
-    if args.side == "client":
-        test_side = 2
+    command(f"bkr job-results {job} > {DATA_PATH}/job.orig.xml")
+    tree = etree.parse(f"{DATA_PATH}/job.orig.xml")
+    tasks = set(tree.xpath("//recipe[1]/task/@name"))
+    if cases:
+        exist = list(set(tasks) & set(cases.keys()))
+        if not exist:
+            print(f"{job} don't need publish to datawarehouse")
+            return
+        else:
+            test_side = 2 if cases[exist[0]] == 2 else 1
+
+    if driver:
+        test_driver = driver
     else:
-        test_side = 1
+        test_driver = tree.xpath(f"//recipe[{test_side}]//param[@name='NIC_DRIVER']/@value")[0]
 
-if args.job:
-    jobs = args.job
-elif args.wb and args.owner:
-    cmd = "" if not args.wb else f" -w {args.wb}"
-    cmd += "" if not args.wb else f" -w {args.wb}"
-    cmd = "bkr job-list" + cmd + " --format list"
-    _, o = command(cmd)
-    jobs = bytes.decode(o, encoding="utf8").splitlines()
-else:
-    print("Unspecified job id or whiteboard")
-    sys.exit(1)
+    parts = nvr.split("-")
+    test_nvr = parts[0] + f"-{test_driver}-" + "-".join(parts[1:])
 
-try:
-    conn, sender = open_umb()
-except Exception as e:
-    print("open_umb failed")
-    sys.exit(1)
+    formatted = etree.tostring(tree, pretty_print=True, encoding="unicode")
+    formatted = re.sub(r"http.*#", "", formatted)
+    formatted = re.sub(r"git.*#", "", formatted)
+    with open(f"{DATA_PATH}/job.xml", "w") as f:
+        f.write(formatted)
 
-try:
-    for job in jobs:
-        command(f"bkr job-results {job} > {DATA_PATH}/job.orig.xml")
-        tree = etree.parse(f"{DATA_PATH}/job.orig.xml")
-        driver = tree.xpath(f"//recipe[{test_side}]//param[@name='NIC_DRIVER']/@value")[0]
-        parts = nvr.split("-")
-        new_nvr = parts[0] + f"-{driver}-" + "-".join(parts[1:])
+    cmd = (
+        f"podman run -v {DATA_PATH}:/output:Z -w /output --rm {IMAGE} bkr2kcidb "
+        f"create --nvr {test_nvr} --contact network-qe@redhat.com -i ./job.xml -c {checkout} -o ./output.json"
+    )
+    command(cmd)
+    outfile = os.path.join(DATA_PATH, "output.json")
+    publish_umb(sender, checkout, outfile, job)
 
-        formatted = etree.tostring(tree, pretty_print=True, encoding="unicode")
-        formatted = re.sub(r"http.*#", "", formatted)
-        formatted = re.sub(r"git.*#", "", formatted)
-        with open(f"{DATA_PATH}/job.xml", "w") as f:
-            f.write(formatted)
 
-        cmd = (
-            f"podman run -v {DATA_PATH}:/output:Z -w /output --rm {IMAGE} bkr2kcidb "
-            f"create --nvr {new_nvr} --contact network-qe@redhat.com -i ./job.xml -c {checkout} -o ./output.json"
-        )
-        command(cmd)
-        outfile = os.path.join(DATA_PATH, "output.json")
-        publish_umb(sender, checkout, outfile, job)
-        os.system(f"rm -rf {DATA_PATH}/*")
-except Exception as e:
-    traceback.print_exc()
-finally:
-    close_umb(conn)
+def parse_jobs(job=None, wb=None, owner=None):
+    if job:
+        return job
+
+    if args.wb and args.owner:
+        cmd = "" if not args.wb else f" -w {args.wb}"
+        cmd += "" if not args.owner else f" -o {args.owner}"
+        cmd = "bkr job-list" + cmd + " --format list"
+        _, o = command(cmd)
+        jobs = bytes.decode(o, encoding="utf8").splitlines()
+        return jobs
+
+
+def cleanup():
+    os.system(f"rm -rf {DATA_PATH}/*")
+
+
+if __name__ == "__main__":
+    if not os.path.exists(DATA_PATH):
+        os.makedirs(DATA_PATH)
+    else:
+        cleanup()
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--checkout", dest="checkout", required=True, type=str)
+    parser.add_argument("--nvr", dest="nvr", required=True, type=str)
+    parser.add_argument("--job", dest="job", required=False, nargs="+")
+    parser.add_argument("--wb", dest="wb", required=False, type=str)
+    parser.add_argument("--owner", dest="owner", required=False, type=str)
+    parser.add_argument("--driver", dest="driver", required=False, type=str)
+    parser.add_argument("--update", action="store_true", required=False)
+    args = parser.parse_args()
+
+    nvr = args.nvr
+    checkout = args.checkout
+    driver = args.driver
+
+    rc, _ = command(f"podman inspect -f '{{.RepoTags}}' {IMAGE}")
+    if rc or args.update:
+        command(f"podman image pull {IMAGE}")
+
+    conf = parse_config(os.path.join(CONF_PATH, "conf.yml"))
+    if not conf:
+        print("open_umb failed")
+        sys.exit(1)
+
+    jobs = parse_jobs(args.job, args.wb, args.owner)
+    if not jobs:
+        print("Unspecified job id or whiteboard")
+        sys.exit(1)
+
+    try:
+        conn, sender = open_umb()
+
+        for job in jobs:
+            publish_job_to_datawarehouse(job, nvr, checkout, driver, conf["testcase"], sender)
+            # cleanup()
+
+    except Exception as e:
+        traceback.print_exc()
+    finally:
+        close_umb(conn)
