@@ -21,6 +21,7 @@ BASE_PATH = os.getcwd()
 DATA_PATH = os.path.join(BASE_PATH, "data")
 ETC_PATH = os.path.join(BASE_PATH, "etc")
 CONF_PATH = os.path.join(BASE_PATH, "config")
+OUPUT_FILE = "output.json"
 
 IMAGE = "registry.gitlab.com/redhat/centos-stream/tests/kernel/kernel-qe-tools/kernel-qe-tools:production"
 # Service account cert and key required to send the message
@@ -39,11 +40,12 @@ def wrap_retry(max_times=3, seconds=1):
                 try:
                     return func(self, *args, **kwargs)
                 except Exception as e:
-                    traceback.print_exc()
                     if cnt < (max_times - 1):
+                        traceback.print_exc()
                         time.sleep(seconds)
                     else:
-                        return None
+                        traceback.print_exc()
+                        return 1
 
         return wrapper
 
@@ -98,15 +100,22 @@ def close_umb(conn):
 
 
 @wrap_retry(3, 10)
-def publish_umb(sender, checkout, outfile, job):
+def publish_umb(checkout, outfile):
+    conn, sender = open_umb()
+
     msg_prop = {"type": "brew-build", "id": checkout}
     with open(outfile, encoding="utf-8") as f:
         msg_body = f.read()
 
-    if sender.send(Message(properties=msg_prop, body=msg_body)):
-        print(f"{job} publish to datawarehouse sentsuccessfully")
+    if sender.send(Message(properties=msg_prop, body=msg_body), timeout=60):
+        rc = 0
+        print(f"publish {checkout} to datawarehouse successfully")
     else:
-        print(f"{job} publish to datawarehouse sentfailed")
+        rc = 1
+        print(f"publish {checkout} to datawarehouse failed")
+
+    close_umb(conn)
+    return rc
 
 
 def parse_config(file):
@@ -115,19 +124,20 @@ def parse_config(file):
         content = yaml.load(stream=f.read(), Loader=yaml.FullLoader)
 
     conf["testcase"] = {}
-    for case in content["testcase"]:
-        with open(file=case, mode="r", encoding="utf-8") as f:
-            for line in f.readlines():
-                case, side = line.split()[0].strip(":"), 1
-                pattern = r"testside:\s*(\w+)"
-                m = re.search(r"testside:\s*(\w+)", line)
-                if m and m.group(1).strip(",") == "client":
-                    side = 2
-                conf["testcase"].setdefault(case, side)
+    if content["testcase"]:
+        for case in content["testcase"]:
+            with open(file=case, mode="r", encoding="utf-8") as f:
+                for line in f.readlines():
+                    case, side = line.split()[0].strip(":"), 1
+                    pattern = r"testside:\s*(\w+)"
+                    m = re.search(r"testside:\s*(\w+)", line)
+                    if m and m.group(1).strip(",") == "client":
+                        side = 2
+                    conf["testcase"].setdefault(case, side)
     return conf
 
 
-def publish_job_to_datawarehouse(job, nvr, checkout, driver, cases, sender):
+def bkrjob_2_kcidb(job, nvr, checkout, driver, cases):
     test_side = 1
 
     command(f"bkr job-results {job} > {DATA_PATH}/job.orig.xml")
@@ -137,7 +147,7 @@ def publish_job_to_datawarehouse(job, nvr, checkout, driver, cases, sender):
         exist = list(set(tasks) & set(cases.keys()))
         if not exist:
             print(f"{job} don't need publish to datawarehouse")
-            return
+            return 0
         else:
             test_side = 2 if cases[exist[0]] == 2 else 1
 
@@ -157,11 +167,15 @@ def publish_job_to_datawarehouse(job, nvr, checkout, driver, cases, sender):
 
     cmd = (
         f"podman run -v {DATA_PATH}:/output:Z -w /output --rm {IMAGE} bkr2kcidb "
-        f"create --nvr {test_nvr} --contact network-qe@redhat.com -i ./job.xml -c {checkout} -o ./output.json"
+        f"create --nvr {test_nvr} --contact network-qe@redhat.com -i ./job.xml -c {checkout} -o ./{OUPUT_FILE}"
     )
-    command(cmd)
-    outfile = os.path.join(DATA_PATH, "output.json")
-    publish_umb(sender, checkout, outfile, job)
+    rc, _ = command(cmd)
+    if not rc:
+        print(f"{job} nvr {test_nvr} transform ckidb successfully")
+        return 1
+    else:
+        print(f"{job} nvr {test_nvr} transform ckidb failed")
+        return 0
 
 
 def parse_jobs(job=None, wb=None, owner=None):
@@ -184,8 +198,6 @@ def cleanup():
 if __name__ == "__main__":
     if not os.path.exists(DATA_PATH):
         os.makedirs(DATA_PATH)
-    else:
-        cleanup()
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--checkout", dest="checkout", required=True, type=str)
@@ -215,14 +227,10 @@ if __name__ == "__main__":
         print("Unspecified job id or whiteboard")
         sys.exit(1)
 
-    try:
-        conn, sender = open_umb()
-
-        for job in jobs:
-            publish_job_to_datawarehouse(job, nvr, checkout, driver, conf["testcase"], sender)
-            # cleanup()
-
-    except Exception as e:
-        traceback.print_exc()
-    finally:
-        close_umb(conn)
+    cnt = 0
+    for job in jobs:
+        cnt += bkrjob_2_kcidb(job, nvr, checkout, driver, conf["testcase"])
+        if cnt > 10 or job == jobs[-1]:
+            publish_umb(checkout, os.path.join(DATA_PATH, OUPUT_FILE))
+            cleanup()
+            cnt = 0
