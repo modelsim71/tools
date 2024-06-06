@@ -21,9 +21,10 @@ BASE_PATH = os.getcwd()
 DATA_PATH = os.path.join(BASE_PATH, "data")
 ETC_PATH = os.path.join(BASE_PATH, "etc")
 CONF_PATH = os.path.join(BASE_PATH, "config")
-output = "output.json"
-OUPUT_FILE = os.path.join(DATA_PATH, output)
+OUPUT_NAME = "output.json"
+OUPUT_FILE = os.path.join(DATA_PATH, OUPUT_NAME)
 
+MAX_MSG_SIZE = 8 * 1024 * 1024
 IMAGE = "registry.gitlab.com/redhat/centos-stream/tests/kernel/kernel-qe-tools/kernel-qe-tools:production"
 # Service account cert and key required to send the message
 CERT = os.path.join(ETC_PATH, "kernel-qe.crt")
@@ -91,7 +92,7 @@ def open_umb():
     ssl.set_trusted_ca_db(CACERT)
     ssl.set_peer_authentication(SSLDomain.VERIFY_PEER)
 
-    conn = BlockingConnection("amqps://umb.api.redhat.com:5671", ssl_domain=ssl)
+    conn = BlockingConnection("amqps://umb.api.redhat.com:5671", ssl_domain=ssl, timeout=180)
     sender = conn.create_sender(TOPIC)
     return conn, sender
 
@@ -100,7 +101,7 @@ def close_umb(conn):
     conn.close()
 
 
-@wrap_retry(3, 10)
+@wrap_retry(3, 100)
 def publish_umb(checkout, outfile):
     conn, sender = open_umb()
 
@@ -109,14 +110,11 @@ def publish_umb(checkout, outfile):
         msg_body = f.read()
 
     if sender.send(Message(properties=msg_prop, body=msg_body), timeout=60):
-        rc = 1
         print(f"publish {checkout} to datawarehouse successfully")
     else:
-        rc = 0
         print(f"publish {checkout} to datawarehouse failed")
 
     close_umb(conn)
-    return rc
 
 
 def parse_config(file):
@@ -173,14 +171,14 @@ def bkrjob_2_kcidb(job, nvr, checkout, driver, cases):
 
     cmd = (
         f"podman run -v {DATA_PATH}:/output:Z -w /output --rm {IMAGE} bkr2kcidb "
-        f"create --nvr {test_nvr} --contact network-qe@redhat.com -i ./job.xml -c {checkout} -o ./{output}"
+        f"create --nvr {test_nvr} --contact network-qe@redhat.com -i ./job.xml -c {checkout} -o ./{OUPUT_NAME}"
     )
     rc, _ = command(cmd)
     if not rc:
-        print(f"{job} nvr {test_nvr} transform ckidb successfully")
+        print(f"{job} {test_nvr} transform ckidb successfully")
         return 1
     else:
-        print(f"{job} nvr {test_nvr} transform ckidb failed")
+        print(f"{job} {test_nvr} transform ckidb failed")
         return 0
 
 
@@ -204,8 +202,6 @@ def cleanup():
 if __name__ == "__main__":
     if not os.path.exists(DATA_PATH):
         os.makedirs(DATA_PATH)
-    else:
-        cleanup()
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--checkout", dest="checkout", required=True, type=str)
@@ -235,9 +231,14 @@ if __name__ == "__main__":
         print("Unspecified job id or whiteboard")
         sys.exit(1)
 
-    cnt = 0
-    for job in jobs:
-        bkrjob_2_kcidb(job, nvr, checkout, driver, conf["testcase"])
-        if os.path.exists(OUPUT_FILE) and os.path.getsize(OUPUT_FILE) > 8 * 1024 * 1024:
-            publish_umb(checkout, os.path.join(DATA_PATH, OUPUT_FILE))
-            cleanup()
+    try:
+        for job in jobs:
+            bkrjob_2_kcidb(job, nvr, checkout, driver, conf["testcase"])
+            if os.path.exists(OUPUT_FILE):
+                if os.path.getsize(OUPUT_FILE) > MAX_MSG_SIZE or job == jobs[-1]:
+                    publish_umb(checkout, OUPUT_FILE)
+                    cleanup()
+    except Exception as e:
+        traceback.print_exc()
+    finally:
+        cleanup()
