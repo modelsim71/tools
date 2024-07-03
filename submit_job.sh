@@ -4,7 +4,7 @@
 SCRIPT_DIR=$(pwd -P)
 BASE_PATH=$(dirname "$SCRIPT_DIR")
 
-#parameters
+# parameters
 OPTS=()
 SOPTS=()
 COPTS=()
@@ -19,14 +19,16 @@ PARAMS=(
 "--k-opts-post=selinux=0 enforcing=0"
 )
 COMMAND=""
-TOPO=""
 
-#options
-NEED_IDLE=yes
-IDLE=no
+# options
+TOPO=
+ALL=no
+FORCE=no
+BRANCH=
+DEF_MATCH="driver-prototype"
 LOC=(driver-Prototype--bj1 driver-Prototype--bj2 driver-Prototype)
 
-#functions
+# functions
 search_available_system()
 {
 	local opts=("${@}")
@@ -48,22 +50,38 @@ search_available_system()
 		}
 		f5=$12
 		print f1"|"f2"|"f3"|"f4"|"f5
-	}' <<< "$raw_info" | sort -u
+	}' <<< "$raw_info" | sort -u | shuf
 }
 
 search_idle_system()
 {
-	local status="" result=""
-	local idle=()
-
-	for i in $1; do
-		name=$(echo "$i" | awk -F '|' '{print $1}')
-		status=$(bkr system-status "$name" --format=json)
-		result=$(echo "$status" | jq 'select(.current_reservation == null and .current_loan == null)')
-		[ -n "$result" ] && idle+=($i)
-	done
-	echo "${idle[@]}"
+	local system
+	system=$("$BASE_PATH"/common/tools/get_system.py 2>/dev/null)
+	system=$(sed -n '/avail machine begin/,/avail machine end/p' <<< "$system" | sed '1d;$d')
+	echo "$system"
 }
+
+select_test_system()
+{
+	local a1=() a2=()
+
+	if [[ -z $1 || -z $2 ]] ; then
+		return
+	fi
+
+	readarray -t a1 <<< "$1"
+	readarray -t a2 <<< "$2"
+	for l1 in "${a1[@]}"; do
+		t1=$(echo "$l1" | awk -F '|' '{print $1}')
+		for l2 in "${a2[@]}"; do
+			t2=$(echo "$l2" | awk -F '|' '{print $1}')
+			if [[ "$t1" != "$t2" ]]; then
+				echo "$l1" "$l2"
+				return
+			fi
+		done
+	done
+	}
 
 Usage()
 {
@@ -80,27 +98,28 @@ Usage()
 	-s, --speed         Match nic speed information
 	-c, --num           Match nic number
 	-T, --test          Test case
-	-f					Force submit
-	-i 					Need idle
+	-f                  Force submit no idle system
+	-a                  All match system or one system
+	-b                  Current test branch
 	--wb                Job white board
 	--url               Fetch url
 
 	Examples:
 	# optical module eeprom extend info
-	./submit_job.sh -D RHEL-8.10.0-20231121.1 --wb eeprom --match \.\*driver-Prototype \\
-	--test nic/functions/ethtool/sanity --unmatch wsfd-netdev \\
+	./submit_job.sh -D RHEL-8.10.0-20231121.1 --wb eeprom \\
+	--test nic/functions/ethtool/sanity --unmatch wsfd-netdev -a -f \\
 	-- --param=RUN_FUNC=eeprom_extended_info
 
 	# nic consistent via leapp upgrade
-	./submit_job.sh -D RHEL-8.10.0-20231214.0 --wb leapp-810-ctc1 --match \.\*driver-Prototype \\
-	--test nic/functions/nic_driver_info,nic/functions/update_via_leapp,nic/functions/nic_driver_info \\
-	-- --param=ORIGIN_VERSION=8.10 --param=TARGET_VERSION=9.4
+	./submit_job.sh -D RHEL-8.10.0-updates-20240623.1 --wb RHEL8.10-RHEL9.5 \\
+	-T nic/functions/nic_driver_info/,nic/functions/update_via_leapp,nic/functions/nic_driver_info -a -f \\
+	-- --param=ORIGIN_VERSION=8.10 --param=TARGET_VERSION=9.5
 	END
 }
 
 progname=${0##*/}
 
-_at=$(getopt -o D:B:M:U:d:m:s:c:T:fih \
+_at=$(getopt -o D:B:M:U:d:m:s:c:T:abfh \
 	--long distro: \
 	--long brew: \
 	--long match: \
@@ -119,7 +138,7 @@ eval set -- "$_at"
 while true; do
 	case "$1" in
 	-D|--distro)       distro="$2"; shift 2;;
-	-B|--brew)         PARAMS+=("--brew=$2"); shift 2;;
+	-B|--brew)         PARAMS+=("--Brew=$2"); shift 2;;
 	-d|--driver)       OPTS+=("--driver $2"); shift 2;;
 	-m|--model)        OPTS+=("--model $2"); shift 2;;
 	-s|--speed)        OPTS+=("--speed $2"); shift 2;;
@@ -129,8 +148,9 @@ while true; do
 	-T|--test)         test="$2"; shift 2;;
 	--wb)              PARAMS+=("--wb-comment=$2"); shift 2;;
 	--url)             fetch_url="$2"; shift 2;;
-	-f)                FORCE_SUBMIT="yes"; shift 1;;
-	-i)                NEED_IDLE="yes"; shift 1;;
+	-a)                ALL="yes"; shift 1;;
+	-b)                BRANCH="yes"; shift 1;;
+	-f)                FORCE="yes"; shift 1;;
 	--)                shift; break;;
 	-h|--help)         Usage; shift 1; exit 0;;
 	esac
@@ -154,10 +174,14 @@ else
 	fi
 fi
 
-if [[ -z $fetch_url ]]; then
-	PARAMS+=("--fetch-url=kernel,https://gitlab.cee.redhat.com/kernel-qe/kernel/-/archive/master/kernel-master.tar.bz2")
-else
+if [[ -n $BRANCH ]]; then
+	p=$(git remote -v | awk '{print $2}' | head -n1)
+	b=$(git symbolic-ref --short HEAD)
+	PARAMS+=("--fetch-url=kernel,$p/-/archive/$b/kernel-master.tar.bz2")
+elif [[ -n $fetch_url ]]; then
 	PARAMS+=("--fetch-url=$fetch_url")
+else
+	PARAMS+=("--fetch-url=kernel,https://gitlab.cee.redhat.com/kernel-qe/kernel/-/archive/master/kernel-master.tar.bz2")
 fi
 
 if [[ -z $test ]]; then
@@ -165,7 +189,7 @@ if [[ -z $test ]]; then
 	exit 1
 else
 	[ -f tasks.list ] && rm -rf tasks.list
-        touch tasks.list
+	touch tasks.list
 	IFS=',' read -ra test <<< "$test"
 	for t in "${test[@]}"; do
 		pushd "$BASE_PATH/$t" > /dev/null 2>&1
@@ -179,18 +203,40 @@ else
 	fi
 fi
 
-if [[ ${#OPTS[@]} -eq 0 ]]; then
+if [ -n "$COMMAND" ] ; then
+	PARAMS+=("--cmd-and-reboot=$COMMAND")
+fi
+
+if grep -qE "$test.*multiHost" -R "$SCRIPT_DIR"/job_scheduler/list/ ; then
+	TOPO="multiHost"
+	PARAMS+=("--topo=multiHost.1.1")
+fi
+
+if [[ ${#OPTS[@]} -eq 0 && -z $DEF_MATCH ]]; then
 	echo ":::ERROR::: match or driver or model or speed must be exist!"
 	exit 1
 else
+	for ((i=0; i<${#OPTS[@]}; i++)) ; do
+		if echo "${OPTS[i]}" | grep -- "--match" ; then
+			break
+		fi
+	done
+
+	if [ $i -eq ${#OPTS[@]} ]; then
+		if [ "$TOPO" = "multiHost" ] ; then
+			OPTS+=("--match $DEF_MATCH,$DEF_MATCH")
+		else
+			OPTS+=("--match $DEF_MATCH")
+		fi
+	fi
+
 	for opt in "${OPTS[@]}"; do
 		key=${opt%% *}
 		value=${opt##* }
 
-		if [[ $value == *";"* ]]; then
-			SOPTS+=($key "$([[ -z "${value%%;*}" ]] && echo "any" || echo "${value%%;*}")")
-			COPTS+=($key "$([[ -z "${value##*;}" ]] && echo "any" || echo "${value##*;}")")
-			TOPO="multiHost"
+		if [[ $value == *","* ]]; then
+			SOPTS+=($key "$([[ -z "${value%%,*}" ]] && echo "any" || echo "${value%%,*}")")
+			COPTS+=($key "$([[ -z "${value##*,}" ]] && echo "any" || echo "${value##*,}")")
 		else
 			SOPTS+=("$key" "$value")
 			COPTS+=("$key" any)
@@ -198,33 +244,31 @@ else
 	done
 fi
 
-if [ -n "$COMMAND" ] ; then
-	PARAMS+=("--cmd-and-reboot=$COMMAND")
-fi
-
-if [ -n "$TOPO" ]; then
-	PARAMS+=("--topo=multiHost.1.1")
-fi
-
 if [ -z "$TOPO" ]; then
 	avails=$(search_available_system "${SOPTS[@]}")
 	if [ -z "$avails" ] ; then
-		echo ":::WARN::: no available system!"
+		echo ":::ERROR::: no available system!"
 		exit 1
 	fi
 
-	if [ "$IDLE" = "yes" ] ; then
-		idles=$(search_idle_system "$avails")
-		if [ -z "$idles" ] && [ "$FORCE_SUBMIT" = "no" ] ; then
-				echo ":::WARN::: no idle system!"
-				exit 1
-		fi
-		[ -z "$idles" ] && hosts=$avails || hosts=$idles
-	else
+	if [ "$ALL" = "yes" ] ; then
 		hosts=$avails
+	else
+		system=$(search_idle_system)
+		pattern=$(echo "$system" | sed -n "s/('\([^']*\)'.*/\1/p" | paste -sd "|" -)
+		idles=$(echo "$avails" | awk -F '|' -v pattern="$pattern" '$1 ~ pattern')
+
+		if [ -z "$idles" ] && [ "$FORCE" = "no" ] ; then
+			echo ":::WARNING::: no idle system!"
+			exit 1
+		elif [ -z "$idles" ] ; then
+			hosts=$(echo "$avails" | head -n 1)
+		else
+			hosts=$(echo "$idles" | head -n 1)
+		fi
 	fi
 
-	for host in $hosts; do
+	while IFS= read -r host; do
 		name=$(echo "$host" | awk -F '|' '{print $1}')
 		systype=$(echo "$host" | awk -F '|' '{print $5}' | awk -F '-' '{print $2}')
 
@@ -238,73 +282,71 @@ if [ -z "$TOPO" ]; then
 		[ -n "$speed" ] && PARAMS+=("--param=NIC_SPEED=$speed")
 
 		runtest "$distro" --machine="$name" --systype="$systype" "${PARAMS[@]}" "$@" < tasks.list
-	done
+	done <<< "$hosts"
 
 else
-	if [ $NEED_IDLE = "no" ] ; then
-		echo ":::ERROR::: multihost topo need availble system!"
+	if [ $ALL = "yes" ] ; then
+		echo ":::ERROR::: multihost topo need idle system!"
 		exit 1
 	fi
 
 	s_avail=$(search_available_system "${SOPTS[@]}")
 	c_avail=$(search_available_system "${COPTS[@]}")
 	if [ -z "$s_avail" ] || [ -z "$c_avail" ] ; then
-		echo ":::WARNING::: no available system!!!"
+		echo ":::ERROR::: no available system!!!"
 		exit 1
 	fi
 
-	s_idle=$(search_idle_system "$s_avail")
-	c_idle=$(search_idle_system "$c_avail")
+	system=$(search_idle_system)
+	pattern=$(echo "$system" | sed -n "s/('\([^']*\)'.*/\1/p" | paste -sd "|" -)
+	s_idle=$(echo "$s_avail" | awk -F '|' -v pattern="$pattern" '$1 ~ pattern')
+	c_idle=$(echo "$c_avail" | awk -F '|' -v pattern="$pattern" '$1 ~ pattern')
 
-	declare -A s_loc c_loc
-
+	_prio=0
 	for loc in "${LOC[@]}" ; do
-		s_loc[$loc]=$(echo "$s_avail" | grep -w "$loc")
-		c_loc[$loc]=$(echo "$c_avail" | grep -w "$loc")
+		prio=3
+		s=$(echo "$s_idle" | grep -E "$loc\$")
+		c=$(echo "$c_idle" | grep -E "$loc\$")
 
-		server=$(echo "$s_idle" | grep -w "$loc")
-		client=$(echo "$c_idle" | grep -w "$loc")
+		t=$(select_test_system "$s" "$c")
+		server=$(echo "$t" | awk '{print $1}')
+		client=$(echo "$t" | awk '{print $2}')
 
 		if [[ -n "$server" && -n "$client" ]]; then
 			break
 		fi
+
+		if [[ -z $s ]] ; then
+			(( prio-= 1))
+			s=$(echo "$s_avail" | grep -E "$loc\$")
+		fi
+		if [[ -z $c ]] ; then
+			(( prio-= 1))
+			c=$(echo "$c_avail" | grep -E "$loc\$")
+		fi
+
+		t=$(select_test_system "$s" "$c")
+		server=$(echo "$t" | awk '{print $1}')
+		client=$(echo "$t" | awk '{print $2}')
+		if [[ -n $server && -n $client  ]] && [ $prio -gt $_prio ]; then
+			s_cand=$server
+			c_cand=$client
+			_prio=$prio
+		fi
 	done
 
-	if [[ -n "$server" && -n "$client" ]]; then
-		server=$(echo "$server" | head -n1)
-		name=$(echo "$server" | awk -F '|' '{print $1}')
-		client=$(echo "$client" | grep -v "$name" | head -n1)
-	else
-		if [ "$FORCE_SUBMIT" = "no" ]; then
+	if [[ -z "$server" || -z "$client" ]] ; then
+		if [ "$FORCE" = "no" ]; then
 			echo ":::WARNING::: no idle system!!!"
 			exit 1
 		fi
 
-		for loc in "${LOC[@]}" ; do
-			echo "sloc ${s_loc[$loc]} cloc ${c_loc[$loc]}"
-			if [[ -z "${s_loc[$loc]}" && -n "${c_loc[$loc]}" ]]; then
-				client=$(echo "${c_loc[$loc]}" | head -n1)
-				name=$(echo "$client" | awk -F '|' '{print $1}')
-				server=$(echo "${s_loc[$loc]}" | grep -v "$name" | head -n1)
-			elif [[ -n "${s_loc[$loc]}" && -z "${c_loc[$loc]}" ]]; then
-				server=$(echo "${s_loc[$loc]}" | head -n1)
-				name=$(echo "$server" | awk -F '|' '{print $1}')
-				client=$(echo "${c_loc[$loc]}" | grep -v "$name" | head -n1)
-			else
-				server=$(echo "${s_loc[$loc]}" | head -n1)
-				name=$(echo "$server" | awk -F '|' '{print $1}')
-				client=$(echo "${c_loc[$loc]}" | grep -v "$name" | head -n1)
-			fi
-			echo "server $server client $client"
-			if [ -n "$server" ] && [ -n "$client" ]; then
-				break
-			fi
-		done
-	fi
-
-	if [[ -z "$server" || -z "$client" ]]; then
-		echo ":::WARNING::: no available system!!!"
-		exit 1
+		if [[ -z $s_cand || -z $c_cand ]] ; then
+			echo ":::ERROR::: no available system!!!"
+			exit 1
+		fi
+		server=$s_cand
+		client=$c_cand
 	fi
 
 	s_name=$(echo "$server" | awk -F '|' '{print $1}')
