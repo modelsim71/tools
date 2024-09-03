@@ -45,11 +45,11 @@ done
 pushd "$kernel_path" || exit 1
 createrepo .
 cat > kernel-gcov.repo <<-EOF
-    [$kernel_path]
-    name=$kernel_path
-    baseurl=http://netqe-bj.usersys.redhat.com/share/gcov_kernel/$kernel_path/
-    enabled=1
-    gpgcheck=0
+[$kernel_path]
+name=$kernel_path
+baseurl=http://netqe-bj.usersys.redhat.com/share/gcov_kernel/$kernel_path/
+enabled=1
+gpgcheck=0
 EOF
 popd || exit 1
 
