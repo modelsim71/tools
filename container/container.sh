@@ -1,0 +1,169 @@
+#!/bin/bash
+REGISTRY=registry.access.redhat.com
+QUAY=docker://quay.io/rh-ee-xudu/rhel
+NFS_SERVER=netqe-bj.usersys.redhat.com:/home/share/xudu/oc_image
+
+UPLOAD=no
+ARCHIVE=no
+MAINTAINER=elondu
+TAG=latest
+VERSION=0.1
+USE_CONTAINERFILE=
+
+# Functions
+install_packages()
+{
+	rpm -qa | grep -q podman || dnf install -y podman
+	rpm -qa | grep -q buildah || dnf install -y buildah
+}
+
+cleanup()
+{
+ 	#podman images | grep "$NEW_IMAGE" | awk '{print $3}' | xargs -I {} bash -c "podman rm {}; podman rmi {}"
+	umount /mnt/container
+}
+
+create_container()
+{
+	local container
+	local local_image="localhost/$NEW_IMAGE"
+
+ 	podman images | grep "$NEW_IMAGE" | awk '{print $3}' | xargs -I {} bash -c "podman rm -f {}; podman rmi -f {}"
+
+	if [ -z "$USE_CONTAINERFILE" ]; then
+		container=$(buildah from "$BASE_IMAGE")
+		buildah copy "$container" install_tools.sh "/opt"
+		buildah run "$container" -- bash -c "sh /opt/install_tools.sh 2>&1 | tee /var/log/install_tools.log"
+		sleep 3
+		buildah config --label maintainer="$MAINTAINER" "$container"
+		buildah config --label version="$VERSION" "$container"
+		buildah commit "$container" "$local_image"
+	else
+		cat > Containerfile <<-EOF
+			FROM "$BASE_IMAGE"
+			COPY install_tools.sh /opt
+			RUN sh /opt/install_tools.sh 2>&1 | tee /var/log/install_tools.log
+			LABEL maintainer="$MAINTAINER"
+			LABEL version="$VERSION"
+			WORKDIR /root/
+			CMD ["/bin/bash"]
+		EOF
+		buildah bud -t "$local_image" .
+	fi
+
+	if [[ $ARCHIVE = "yes" ]] ; then
+		IMAGE_TAR_FILE=$NEW_IMAGE.tar
+		echo "archive $local_image to $NFS_SERVER"
+		podman save -o "$IMAGE_TAR_FILE" "$local_image"
+		mkdir -p /mnt/container
+		mount "$NFS_SERVER" /mnt/container
+		cp "$IMAGE_TAR_FILE" /mnt/container
+		ls -l /mnt/container
+		umount /mnt/container
+	fi
+
+	if [[ $UPLOAD = "yes" ]] ; then
+		REMOTE_IMAGE="$QUAY"/"$NEW_IMAGE":"$TAG"
+		echo "uploading $local_image to $REMOTE_IMAGE"
+		buildah login -u="rh-ee-xudu" -p="7U1Ik4haUvzwo+MLZUAEysElsS1q/VuuNUJUjYj7vaOmds9K8lwP5J1WYsgv9pYq" quay.io
+		sleep 3
+		buildah push "$local_image" "$REMOTE_IMAGE"
+	fi
+}
+
+check()
+{
+	case "$ACTION" in
+		create)
+			if [ -z "$BASE_IMAGE" ]; then
+				echo "Error: Base image not exist!"
+				return 1
+			fi
+
+			if [ -z "$NEW_IMAGE" ]; then
+				echo "Error: Don't specify new image name!"
+				return 1
+			fi
+			;;
+		*)
+			echo "Error: Invalid action $ACTION!"
+			return 1
+			;;
+	esac
+}
+
+actions()
+{
+	case "$ACTION" in
+		create)
+			echo "Create container based on $BASE_IMAGE"
+
+			install_packages
+			create_container
+			;;
+		*)
+			echo "Error: Could not parse action!"
+			exit 1
+			;;
+	esac
+}
+
+# signal
+signal_handler()
+{
+	cleanup
+	exit 0
+}
+trap "signal_handler" EXIT INT TERM
+
+usage()
+{
+	cat <<-EOF
+	container script
+
+	Input options:
+	-b, --b                Base container image
+	-i, --image            Generated container image name
+	-t, --tag              Generated container image tag
+	-a, --archive          Archive container image
+	-u, --upload           Upload container image
+
+	Examples:
+		./container.sh create  -b registry.access.redhat.com/ubi9 -i rhel9
+	EOF
+}
+progname=${0##*/}
+
+if [ $# -lt 1 ]; then
+	echo "Error: Too few arguments!" >&2
+	exit 1
+fi
+
+ACTION=$1
+shift
+
+_at=$(getopt -o b:i:t:auh \
+	--long base: \
+	--long image: \
+	--long tag: \
+	--long archive \
+	--long upload \
+	--long help \
+	-n "$progname" -- "$@")
+eval set -- "$_at"
+
+while true; do
+	case "$1" in
+		-b|--base)          BASE_IMAGE=$2; shift 2;;
+		-i|--image)         NEW_IMAGE="$2"; shift 2;;
+		-t|--tag)           TAG="$2"; shift 2;;
+		-a|--archive)       ARCHIVE="yes"; shift 1;;
+		-u|--upload)        UPLOAD="yes"; shift 1;;
+		--)                 shift;break;;
+		*)                  echo "Error: could not parse arguments" >&2;exit 1;;
+	esac
+done
+
+check
+
+actions
