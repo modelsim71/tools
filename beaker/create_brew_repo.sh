@@ -8,6 +8,7 @@ install_packages()
        rm ./brewkoji_install.sh
     fi
     which createrepo >/dev/null || yum install -y createrepo
+    which sshpass >/dev/null || yum install -y sshpass
 }
 
 BREW_TASK_ID=$1
@@ -21,7 +22,7 @@ install_packages
 brew download-task "$BREW_TASK_ID"
 
 src_rpm=$(find . -type f -name "kernel-*.src.rpm")
-kernel_path=$(basename "$src_rpm" | awk -F'.src.rpm' '{print $1}')
+kernel_path=$(basename "$src_rpm" | cut -d'-' -f2- | awk -F'.src.rpm' '{print $1}')
 mkdir -p "$kernel_path/noarch"
 mv "$src_rpm" "$kernel_path/noarch"
 
@@ -47,10 +48,11 @@ createrepo .
 cat > kernel-gcov.repo <<-EOF
 [$kernel_path]
 name=$kernel_path
-baseurl=http://netqe-bj.usersys.redhat.com/share/gcov_kernel/$kernel_path/
+baseurl=http://netqe-bj.usersys.redhat.com/share/gcov-kernels/$kernel_path/
 enabled=1
 gpgcheck=0
 EOF
 popd || exit 1
 
-# rsync -azv "$kernel_path" test@netqe-bj.usersys.redhat.com:/home/share/gcov_kernel
+sshpass -p xxxxxx rsync -azv -e "ssh -o StrictHostKeyChecking=no" "$kernel_path" test@netqe-bj.usersys.redhat.com:/home/share/gcov-kernels
+

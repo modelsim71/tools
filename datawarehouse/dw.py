@@ -7,6 +7,7 @@ import yaml
 import argparse
 import subprocess
 import traceback
+import requests
 
 from lxml import etree
 from proton import Message
@@ -30,6 +31,25 @@ IMAGE = "registry.gitlab.com/redhat/centos-stream/tests/kernel/kernel-qe-tools/k
 CERT = os.path.join(ETC_PATH, "kernel-qe.crt")
 KEY = os.path.join(ETC_PATH, "kernel-qe.key")
 CACERT = os.path.join(ETC_PATH, "2022-IT-Root-CA.pem")
+ROOT_CACERT = os.path.join(ETC_PATH, "2022-IT-Root-CA.pem")
+URLS_AND_FILENAMES = [
+    (
+        "https://gitlab.cee.redhat.com/kernel-qe/kernel-ci/-/raw/master/shared/umb/kernel-qe.crt?ref_type=heads&inline=false",
+        CERT,
+    ),
+    (
+        "https://gitlab.cee.redhat.com/kernel-qe/kernel-ci/-/raw/master/shared/umb/kernel-qe.key?ref_type=heads&inline=false",
+        KEY,
+    ),
+    (
+        "https://gitlab.cee.redhat.com/kernel-qe/kernel-ci/-/raw/master/shared/umb/2022-IT-Root-CA.pem?ref_type=heads&inline=false",
+        CACERT,
+    ),
+    (
+        "https://gitlab.cee.redhat.com/kernel-qe/kernel-ci/-/raw/master/shared/umb/RH-IT-Root-CA.crt?ref_type=heads&inline=false",
+        ROOT_CACERT,
+    ),
+]
 # UMB message topic to send DataWarehouse results
 TOPIC = "topic://VirtualTopic.eng.cki.results"
 
@@ -56,7 +76,9 @@ def wrap_retry(max_times=3, seconds=1):
 
 def command(cmd):
     try:
-        with subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+        with subprocess.Popen(
+            cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+        ) as proc:
             rc = proc.returncode
             output = proc.stdout.read()
             return rc, output
@@ -84,15 +106,21 @@ def open_umb():
     # Verify SSL is available and initialize SSLDomain
     # Details: https://packetstormsecurity.com/files/136403/Apache-Qpid-Proton-0.12.0-SSL-Failure.html
     if not pSSL.present():
-        print("Proton SSL is not present on this machine - cannot upload to DataWarehouse")
-        print("This host is most likely missing the dependencies required by dw_publish.py")
+        print(
+            "Proton SSL is not present on this machine - cannot upload to DataWarehouse"
+        )
+        print(
+            "This host is most likely missing the dependencies required by dw_publish.py"
+        )
         sys.exit(1)
     ssl = SSLDomain(SSLDomain.MODE_CLIENT)
     ssl.set_credentials(CERT, KEY, None)
     ssl.set_trusted_ca_db(CACERT)
     ssl.set_peer_authentication(SSLDomain.VERIFY_PEER)
 
-    conn = BlockingConnection("amqps://umb.api.redhat.com:5671", ssl_domain=ssl, timeout=180)
+    conn = BlockingConnection(
+        "amqps://umb.api.redhat.com:5671", ssl_domain=ssl, timeout=180
+    )
     sender = conn.create_sender(TOPIC)
     return conn, sender
 
@@ -158,7 +186,9 @@ def bkrjob_2_kcidb(job, nvr, checkout, driver, cases):
     if driver:
         test_driver = driver
     else:
-        test_driver = tree.xpath(f"//recipe[{test_side}]//param[@name='NIC_DRIVER']/@value")[0]
+        test_driver = tree.xpath(
+            f"//recipe[{test_side}]//param[@name='NIC_DRIVER']/@value"
+        )[0]
 
     parts = nvr.split("-")
     test_nvr = parts[0] + f"-{test_driver}-" + "-".join(parts[1:])
@@ -182,6 +212,18 @@ def bkrjob_2_kcidb(job, nvr, checkout, driver, cases):
         return 0
 
 
+def download_certs_files(urls_and_filenames):
+    for url, filename in urls_and_filenames:
+        requests.packages.urllib3.disable_warnings()
+        response = requests.get(url, verify=False, stream=True)
+        response.raise_for_status()
+
+        with open(filename, "wb") as file:
+            for chunk in response.iter_content(chunk_size=8192):
+                file.write(chunk)
+        print(url, filename)
+
+
 def parse_jobs(job=None, wb=None, owner=None):
     if job:
         return job
@@ -200,8 +242,11 @@ def cleanup():
 
 
 if __name__ == "__main__":
-    if not os.path.exists(DATA_PATH):
-        os.makedirs(DATA_PATH)
+    for path in [DATA_PATH, ETC_PATH]:
+        if not os.path.exists(path):
+            os.makedirs(path)
+
+    download_certs_files(URLS_AND_FILENAMES)
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--checkout", dest="checkout", required=True, type=str)
@@ -235,7 +280,10 @@ if __name__ == "__main__":
         for job in jobs:
             bkrjob_2_kcidb(job, nvr, checkout, driver, conf["testcase"])
             if os.path.exists(OUPUT_FILE):
-                if os.path.getsize(OUPUT_FILE) > MAX_MSG_SIZE or job == jobs[-1]:
+                if (
+                    os.path.getsize(OUPUT_FILE) > MAX_MSG_SIZE
+                    or job == jobs[-1]
+                ):
                     publish_umb(checkout, OUPUT_FILE)
                     cleanup()
     except Exception as e:
