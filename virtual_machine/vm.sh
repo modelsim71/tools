@@ -196,7 +196,7 @@ create_vm()
 			--serial pty\
 			--serial file,path=/tmp/"$GUEST".console &> /tmp/vminstaller.log
 	then
-		echo "Install virtual machine %s failed, pelease review vminstaller.log" "$GUEST"
+		printf "Install virtual machine %s failed, pelease review vminstaller.log" "$GUEST"
 		return 1
 	fi
 
