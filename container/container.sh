@@ -20,7 +20,7 @@ install_packages()
 cleanup()
 {
  	#podman images | grep "$NEW_IMAGE" | awk '{print $3}' | xargs -I {} bash -c "podman rm {}; podman rmi {}"
-	umount /mnt/container
+	grep -qs '/mnt/container' /proc/mounts && umount /mnt/container
 }
 
 create_container()
