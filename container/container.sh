@@ -1,5 +1,4 @@
 #!/bin/bash
-REGISTRY=registry.access.redhat.com
 QUAY=docker://quay.io/rh-ee-xudu/rhel
 NFS_SERVER=netqe-bj.usersys.redhat.com:/home/share/xudu/oc_image
 
@@ -86,8 +85,8 @@ check()
 			fi
 			;;
 		*)
-			echo "Error: Invalid action $ACTION!"
-			return 1
+			echo "Error: Could not parse action $ACTION!"
+			exit 1
 			;;
 	esac
 }
@@ -102,7 +101,7 @@ actions()
 			create_container
 			;;
 		*)
-			echo "Error: Could not parse action!"
+			echo "Error: Could not parse action $ACTION!"
 			exit 1
 			;;
 	esac
@@ -129,18 +128,17 @@ usage()
 	-u, --upload           Upload container image
 
 	Examples:
-		./container.sh create  -b registry.access.redhat.com/ubi9 -i rhel9
+		./container.sh create -b registry.access.redhat.com/ubi9 -i rhel9
 	EOF
 }
 progname=${0##*/}
 
-if [ $# -lt 1 ]; then
-	echo "Error: Too few arguments!" >&2
+if [ $# -lt 2 ]; then
+	echo "Error: too few paramters!"
 	exit 1
 fi
 
-ACTION=$1
-shift
+ACTION=$1; shift
 
 _at=$(getopt -o b:i:t:auh \
 	--long base: \
@@ -159,8 +157,9 @@ while true; do
 		-t|--tag)           TAG="$2"; shift 2;;
 		-a|--archive)       ARCHIVE="yes"; shift 1;;
 		-u|--upload)        UPLOAD="yes"; shift 1;;
+		-h|--help)          usage >&2;exit 0;;
 		--)                 shift;break;;
-		*)                  echo "Error: could not parse arguments" >&2;exit 1;;
+		*)                  echo "Error: Could not parse parameter $1!";exit 1;;
 	esac
 done
 
