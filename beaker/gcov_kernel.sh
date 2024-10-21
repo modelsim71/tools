@@ -10,7 +10,7 @@ install_dependencies()
     which createrepo >/dev/null || yum install -y createrepo
     which rsync >/dev/null || yum install -y rsync
     which wget >/dev/null || yum install -y wget
-	which sshpass >/dev/null || yum install -y sshpass
+    which sshpass >/dev/null || yum install -y sshpass
 }
 
 create_repo()
