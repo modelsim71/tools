@@ -77,13 +77,15 @@ create_data()
 
 	# /builddir/build/BUILD/kernel-5.14.0-427.32.1.test.el9_4/linux-5.14.0-427.32.1.gcov.el9_4.x86_64/
 	RG=${RR//gcov/test}
-	if [ ! -d "/builddir/build/BUILD/kernel-$RG/linux-$R" ]; then
+	RG=${RR%.*.*}
+	BUILD_PATH=$(find /builddir/build/BUILD/ -type d -name "kernel-$RG*" -print -quit)
+	if [ ! -d "$BUILD_PATH/linux-$R" ]; then
 		echo "Error: source file $RG not found"
 		exit 1
 	fi
 
 	tar -czf "$R".tar.gz /builddir
-	sshpass -p redhat rsync -azv "$R".tar.gz test@netqe-bj.usersys.redhat.com:/home/share/gcov-kernels/"$RR"/"$RA"
+	sshpass -p redhat rsync -azv -e "ssh -o StrictHostKeyChecking=no" "$R".tar.gz test@netqe-bj.usersys.redhat.com:/home/share/gcov-kernels/"$RR"/"$RA"
 }
 
 install_dependencies
@@ -97,8 +99,8 @@ case $1 in
 		;;
 	*)
 		echo "gcov_kernel:"
-		echo "  $0 create_repo <brewid>     Create coverage kernel repo"
-		echo "  $0 create_data              Create coverage kenrel srouce file data"
+		echo "  $0 create_repo <brewid>                                   Create coverage kernel repo"
+		echo "  $0 create_data kernel-5.14.0-427.12.1.gcov.el9_4          Create coverage kenrel srouce file data"
 		echo
 		exit 1
 		;;
