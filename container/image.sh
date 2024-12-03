@@ -31,22 +31,34 @@ create_container()
 
 	if [ -z "$USE_CONTAINERFILE" ]; then
 		container=$(buildah from "$BASE_IMAGE")
-		buildah copy "$container" install_tools.sh "/opt"
-		buildah run "$container" -- bash -c "sh /opt/install_tools.sh 2>&1 | tee /var/log/install_tools.log"
-		sleep 3
+		if [ -n "$INTALL_FILE" ]; then
+			buildah copy "$container" "$INTALL_FILE" "/opt"
+			buildah run "$container" -- bash -c "sh /opt/$INTALL_FILE 2>&1 | tee /var/log/install.log"
+			sleep 3
+		fi
 		buildah config --label maintainer="$MAINTAINER" "$container"
 		buildah config --label version="$VERSION" "$container"
 		buildah commit "$container" "$local_image"
 	else
-		cat > Containerfile <<-EOF
-			FROM "$BASE_IMAGE"
-			COPY install_tools.sh /opt
-			RUN sh /opt/install_tools.sh 2>&1 | tee /var/log/install_tools.log
-			LABEL maintainer="$MAINTAINER"
-			LABEL version="$VERSION"
-			WORKDIR /root/
-			CMD ["/bin/bash"]
-		EOF
+		if [ -n "$INTALL_FILE" ]; then
+			cat > Containerfile <<-EOF
+				FROM "$BASE_IMAGE"
+				COPY $INTALL_FILE /opt
+				RUN sh /opt/$INTALL_FILE 2>&1 | tee /var/log/install.log
+				LABEL maintainer="$MAINTAINER"
+				LABEL version="$VERSION"
+				WORKDIR /root/
+				CMD ["/bin/bash"]
+			EOF
+		else
+			cat > Containerfile <<-EOF
+				FROM "$BASE_IMAGE"
+				LABEL maintainer="$MAINTAINER"
+				LABEL version="$VERSION"
+				WORKDIR /root/
+				CMD ["/bin/bash"]
+			EOF
+		fi
 		buildah bud -t "$local_image" .
 	fi
 
@@ -123,26 +135,28 @@ usage()
 	Input options:
 	-b, --b                Base container image
 	-i, --image            Generated container image name
+	-f, --file             Install file
 	-t, --tag              Generated container image tag
 	-a, --archive          Archive container image
 	-u, --upload           Upload container image
 
 	Examples:
-		./container.sh create -b registry.access.redhat.com/ubi9 -i rhel9
+		./image.sh create -b registry.access.redhat.com/ubi9 -i rhel9
 	EOF
 }
 progname=${0##*/}
 
 if [ $# -lt 2 ]; then
-	echo "Error: too few paramters!"
+	usage >&2
 	exit 1
 fi
 
 ACTION=$1; shift
 
-_at=$(getopt -o b:i:t:auh \
+_at=$(getopt -o b:i:t:f:auh \
 	--long base: \
 	--long image: \
+	--long file: \
 	--long tag: \
 	--long archive \
 	--long upload \
@@ -154,6 +168,7 @@ while true; do
 	case "$1" in
 		-b|--base)          BASE_IMAGE=$2; shift 2;;
 		-i|--image)         NEW_IMAGE="$2"; shift 2;;
+		-f|--file)          INTALL_FILE=$2; shift 2;;
 		-t|--tag)           TAG="$2"; shift 2;;
 		-a|--archive)       ARCHIVE="yes"; shift 1;;
 		-u|--upload)        UPLOAD="yes"; shift 1;;
