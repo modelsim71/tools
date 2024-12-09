@@ -6,7 +6,7 @@ DPDK_TOOLS_RPM="$(dirname "$DPDK_RPM")/$(basename "$DPDK_RPM"| sed 's/dpdk/dpdk-
 DRIVECTL_RPM="http://download.devel.redhat.com/brewroot/packages/driverctl/0.95/4.el8/noarch/driverctl-0.95-4.el8.noarch.rpm"
 
 # repo
-cat <<EOF >/etc/yum.repos.d/beaker-harness.repo
+cat <<-EOF >/etc/yum.repos.d/beaker-harness.repo
 	[beaker-harness]
 	name=beaker-harness
 	baseurl=http://beaker.engineering.redhat.com/harness/RedHatEnterpriseLinux9/
@@ -118,23 +118,28 @@ cat <<-EOF >/etc/yum.repos.d/beaker-CRB.repo
 	skip_if_unavailable=1
 EOF
 
-# packages
+# repo installing
 dnf install -y iproute iputils ethtool procps-ng wget traceroute tcpdump socat rsync nmap nmap-ncat net-tools nc
-dnf install -y git gcc vim automake bzip2 install expect bind-utils
+dnf install -y git gcc vim automake bzip2 expect bind-utils
 dnf install -y beakerlib-redhat
 dnf install -y https://dl.fedoraproject.org/pub/epel/epel-release-latest-9.noarch.rpm
+dnf install -y https://rpmfind.net/linux/fedora/linux/development/rawhide/Everything/x86_64/os/Packages/r/rpmrebuild-2.17-6.fc41.noarch.rpm
 
+# compile installing
 if ! which netperf >/dev/null; then
-    wget -nv -N $NETPERF
-    tar xjvf "$(basename $NETPERF)"
-    pushd "$(basename $NETPERF| awk -F. '{print $1}')" || echo "pushd error" >> "output"
-    ./autogen.sh
-    ./configure CFLAGS=-fcommon && make && make install
-    popd || echo "pushd error" >> "output"
-    netperf -V
+	wget -nv -N "$NETPERF"
+	tar xjvf "$(basename "$NETPERF")"
+	pushd "$(basename "$NETPERF" | awk -F. '{print $1}')" || echo "pushd error" >> "output"
+	./autogen.sh
+	./configure CFLAGS=-fcommon && make && make install
+	popd || echo "pushd error" >> "output"
+	netperf -V
 fi
 
 if ! which dpdk >/dev/null; then
-    dnf install -y "$DPDK_RPM" "$DPDK_TOOLS_RPM" "$DRIVECTL_RPM"
-    which dpdk-testpmd &>/dev/null || ln -s "$(which testpmd)" /usr/bin/dpdk-testpmd
+	dnf install -y "$DPDK_RPM" "$DPDK_TOOLS_RPM" "$DRIVECTL_RPM"
+	which dpdk-testpmd &>/dev/null || ln -s "$(which testpmd)" /usr/bin/dpdk-testpmd
 fi
+
+# download files
+ADD http://lab-02.rhts.eng.rdu.redhat.com/beaker/anamon3 /usr/local/sbin/anamon

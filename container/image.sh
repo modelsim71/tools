@@ -5,111 +5,87 @@ NFS_SERVER=netqe-bj.usersys.redhat.com:/home/share/xudu/oc_image
 UPLOAD=no
 ARCHIVE=no
 MAINTAINER=elondu
-TAG=latest
 VERSION=0.1
-USE_CONTAINERFILE=
+CONTAINERFILE=yes
 
 # Functions
-install_packages()
-{
-	rpm -qa | grep -q podman || dnf install -y podman
-	rpm -qa | grep -q buildah || dnf install -y buildah
-}
-
 cleanup()
 {
- 	#podman images | grep "$NEW_IMAGE" | awk '{print $3}' | xargs -I {} bash -c "podman rm {}; podman rmi {}"
+ 	#podman images | grep "$OUTPUT_IMAGE" | awk '{print $3}' | xargs -I {} bash -c "podman rm {}; podman rmi {}"
 	grep -qs '/mnt/container' /proc/mounts && umount /mnt/container
 }
 
 create_container()
 {
-	local container
+	local image=
+	local tar_image=
+	local remote_image=
 	local local_image="localhost/$NEW_IMAGE"
 
  	podman images | grep "$NEW_IMAGE" | awk '{print $3}' | xargs -I {} bash -c "podman rm -f {}; podman rmi -f {}"
 
-	if [ -z "$USE_CONTAINERFILE" ]; then
-		container=$(buildah from "$BASE_IMAGE")
-		if [ -n "$INTALL_FILE" ]; then
-			buildah copy "$container" "$INTALL_FILE" "/opt"
-			buildah run "$container" -- bash -c "sh /opt/$INTALL_FILE 2>&1 | tee /var/log/install.log"
-			sleep 3
-		fi
-		buildah config --label maintainer="$MAINTAINER" "$container"
-		buildah config --label version="$VERSION" "$container"
-		buildah commit "$container" "$local_image"
-	else
-		if [ -n "$INTALL_FILE" ]; then
-			cat > Containerfile <<-EOF
-				FROM "$BASE_IMAGE"
-				COPY $INTALL_FILE /opt
-				RUN sh /opt/$INTALL_FILE 2>&1 | tee /var/log/install.log
-				LABEL maintainer="$MAINTAINER"
-				LABEL version="$VERSION"
-				WORKDIR /root/
-				CMD ["/bin/bash"]
-			EOF
-		else
-			cat > Containerfile <<-EOF
-				FROM "$BASE_IMAGE"
-				LABEL maintainer="$MAINTAINER"
-				LABEL version="$VERSION"
-				WORKDIR /root/
-				CMD ["/bin/bash"]
-			EOF
-		fi
+	if [ "$CONTAINERFILE" = "yes" ]; then
+		cat > Containerfile <<-EOF
+			FROM "$BASE_IMAGE"
+			COPY $INSTALL_FILE /opt
+			RUN sh /opt/$INSTALL_FILE 2>&1 | tee /tmp/install.log
+			LABEL maintainer="$MAINTAINER"
+			LABEL version="$VERSION"
+			WORKDIR /root/
+			CMD ["/bin/bash"]
+		EOF
 		buildah bud -t "$local_image" .
+	else
+		image=$(buildah from "$BASE_IMAGE")
+		buildah copy "$image" "$INSTALL_FILE" "/opt"
+		buildah run "$image" -- bash -c "sh /opt/$INSTALL_FILE 2>&1 | tee /tmp/install.log"
+		sleep 3
+		buildah config --label maintainer="$MAINTAINER" "$image"
+		buildah config --label version="$VERSION" "$image"
+		buildah commit "$image" "$local_image"
 	fi
 
 	if [[ $ARCHIVE = "yes" ]] ; then
-		IMAGE_TAR_FILE=$NEW_IMAGE.tar
-		echo "archive $local_image to $NFS_SERVER"
-		podman save -o "$IMAGE_TAR_FILE" "$local_image"
+		tar_image="${NEW_IMAGE//:/-}".tar
+		podman save -o "$tar_image" "$local_image"
+		echo "archive $tar_image to $NFS_SERVER"
 		mkdir -p /mnt/container
 		mount "$NFS_SERVER" /mnt/container
-		cp "$IMAGE_TAR_FILE" /mnt/container
+		cp "$tar_image" /mnt/container
 		ls -l /mnt/container
 		umount /mnt/container
 	fi
 
 	if [[ $UPLOAD = "yes" ]] ; then
-		REMOTE_IMAGE="$QUAY"/"$NEW_IMAGE":"$TAG"
-		echo "uploading $local_image to $REMOTE_IMAGE"
+		remote_image="$QUAY"/"$NEW_IMAGE"
+		echo "uploading $local_image to $remote_image"
 		buildah login -u="rh-ee-xudu" -p="7U1Ik4haUvzwo+MLZUAEysElsS1q/VuuNUJUjYj7vaOmds9K8lwP5J1WYsgv9pYq" quay.io
 		sleep 3
-		buildah push "$local_image" "$REMOTE_IMAGE"
+		buildah push "$local_image" "$remote_image"
 	fi
 }
 
-check()
+image_actions()
 {
 	case "$ACTION" in
 		create)
 			if [ -z "$BASE_IMAGE" ]; then
-				echo "Error: Base image not exist!"
+				echo "Error: Don't specify based image!"
 				return 1
 			fi
-
 			if [ -z "$NEW_IMAGE" ]; then
 				echo "Error: Don't specify new image name!"
 				return 1
 			fi
-			;;
-		*)
-			echo "Error: Could not parse action $ACTION!"
-			exit 1
-			;;
-	esac
-}
 
-actions()
-{
-	case "$ACTION" in
-		create)
-			echo "Create container based on $BASE_IMAGE"
+			echo "Create $NEW_IMAGE based on $BASE_IMAGE"
+			rpm -qa | grep -q podman || yum install -y podman
+			rpm -qa | grep -q buildah || yum install -y buildah
 
-			install_packages
+			if [ -z "$INSTALL_FILE" ]; then
+				INSTALL_FILE="./install.sh"
+			fi
+
 			create_container
 			;;
 		*)
@@ -119,13 +95,7 @@ actions()
 	esac
 }
 
-# signal
-signal_handler()
-{
-	cleanup
-	exit 0
-}
-trap "signal_handler" EXIT INT TERM
+trap "cleanup" EXIT INT TERM
 
 usage()
 {
@@ -133,15 +103,14 @@ usage()
 	container script
 
 	Input options:
-	-b, --b                Base container image
-	-i, --image            Generated container image name
-	-f, --file             Install file
-	-t, --tag              Generated container image tag
-	-a, --archive          Archive container image
-	-u, --upload           Upload container image
+	-b, --based            Based old image
+	-o, --output           Generate new image
+	-s, --script           Install script
+	-a, --archive          Archive image
+	-u, --upload           Upload image
 
 	Examples:
-		./image.sh create -b registry.access.redhat.com/ubi9 -i rhel9
+		./image.sh create -b registry.access.redhat.com/ubi9 -o rhel9
 	EOF
 }
 progname=${0##*/}
@@ -153,11 +122,10 @@ fi
 
 ACTION=$1; shift
 
-_at=$(getopt -o b:i:t:f:auh \
-	--long base: \
-	--long image: \
-	--long file: \
-	--long tag: \
+_at=$(getopt -o b:o:s:auh \
+	--long based: \
+	--long output: \
+	--long script: \
 	--long archive \
 	--long upload \
 	--long help \
@@ -166,10 +134,9 @@ eval set -- "$_at"
 
 while true; do
 	case "$1" in
-		-b|--base)          BASE_IMAGE=$2; shift 2;;
-		-i|--image)         NEW_IMAGE="$2"; shift 2;;
-		-f|--file)          INTALL_FILE=$2; shift 2;;
-		-t|--tag)           TAG="$2"; shift 2;;
+		-b|--based)         BASE_IMAGE=$2; shift 2;;
+		-o|--output)        NEW_IMAGE="$2"; shift 2;;
+		-s|--script)        INSTALL_FILE=$2; shift 2;;
 		-a|--archive)       ARCHIVE="yes"; shift 1;;
 		-u|--upload)        UPLOAD="yes"; shift 1;;
 		-h|--help)          usage >&2;exit 0;;
@@ -178,6 +145,4 @@ while true; do
 	esac
 done
 
-check
-
-actions
+image_actions
