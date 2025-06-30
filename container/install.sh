@@ -123,7 +123,6 @@ dnf install -y iproute iputils ethtool procps-ng wget traceroute tcpdump socat r
 dnf install -y git gcc vim automake bzip2 expect bind-utils
 dnf install -y beakerlib-redhat
 dnf install -y https://dl.fedoraproject.org/pub/epel/epel-release-latest-9.noarch.rpm
-dnf install -y https://rpmfind.net/linux/fedora/linux/development/rawhide/Everything/x86_64/os/Packages/r/rpmrebuild-2.17-6.fc41.noarch.rpm
 
 # compile installing
 if ! which netperf >/dev/null; then
@@ -141,5 +140,5 @@ if ! which dpdk >/dev/null; then
 	which dpdk-testpmd &>/dev/null || ln -s "$(which testpmd)" /usr/bin/dpdk-testpmd
 fi
 
-# download files
-ADD http://lab-02.rhts.eng.rdu.redhat.com/beaker/anamon3 /usr/local/sbin/anamon
+# clear repo
+rm -rf /etc/yum.repos.d/*
