@@ -1,0 +1,92 @@
+Subject: [PATCH v2 net-next 0/8] selftest: Extend tun/virtio coverage for GSO over UDP tunnel
+
+Link: https://lore.kernel.org/all/cover.1763345426.git.xudu@redhat.com/
+
+The primary goal is to add test validation for GSO when operating over
+UDP tunnels, a scenario which is not currently covered.
+
+The design strategy is to extend the existing tun/tap testing infrastructure
+to support this new use-case, rather than introducing a new or parallel framework.
+This allows for better integration and re-use of existing test logic.
+
+Changes since v1:
+
+ - Added full support for Netlink routing operations, allowing tests to utilize
+   Netlink query interfaces for reliable FIB state verification.
+ - Implemented explicit route confirm via `ip_route_check()` and the UDP connect()
+   mechanism. This is necessary to guarantee full address route cache visibility,
+   eliminating asynchronous conditions that caused intermittent IP_INADDRERRORS drops.
+ - Refactored complex address configuration helper functions.
+ - Treat EAGAIN as an error in recv/read return immediately instead.
+ - Fix spelling mistakes.
+
+ Intermittent packet drops occur during tun tests, causing PATCH v1 test failures.
+ This is due to a route miss where the test attempts to transmit packets immediately
+ after configuring the interface address, before the corresponding route has been
+ established. To ensure test reliability, i introduce a retries querying the interface's
+ local address route (RTN_LOCAL) until its existence is confirmed in the routing table
+ before initiating the main test logic.
+
+ #  RUN           tun_vnet_udptnl.6in4_gtgso.send_gso_packet ...
+588046451364542 (61) [tun] 256386 [tp] skb:kfree_skb drop (reason IP_INADDRERRORS)
+    bpf_prog_98b7b6f166b26c8a_sd_devices+0xb6b8
+    bpf_prog_98b7b6f166b26c8a_sd_devices+0xb6b8
+    bpf_trace_run4+0x92
+    sk_skb_reason_drop+0x94
+    ip6_forward+0x6df
+    ip6_list_rcv_finish.constprop.0+0x371
+    ipv6_list_rcv+0x131
+    __netif_receive_skb_list_core+0x210
+    netif_receive_skb_list_internal+0x1cc
+    napi_complete_done+0x7b
+    gro_cell_poll+0x80
+    __napi_poll+0x2a
+    net_rx_action+0x2ff
+    handle_softirqs+0xe6
+    do_softirq+0x3f
+    __local_bh_enable_ip+0x60
+    tun_get_user+0x768
+    tun_chr_write_iter+0x77
+    vfs_write+0x25d
+    ksys_write+0x6b
+    do_syscall_64+0x7f
+    entry_SYSCALL_64_after_hwframe+0x76
+  2002:db8:200::1.48878 > 2002:db8:200::2.22 ttl 8 label 0x0 len 1411 proto UDP (17) len 1403
+  ns 0x3/4026531833 if 41738 (vxlan1) rxif 41738
+
+# tun.c:933:send_gso_packet:Expected ret (0) == variant->data_size (1403)
+# send_gso_packet: Test terminated by assertion
+#          FAIL  tun_vnet_udptnl.6in4_gtgso.send_gso_packet
+not ok 42 tun_vnet_udptnl.6in4_gtgso.send_gso_packet
+
+
+---
+Changes since v1:
+
+- Add support for route manipulation operations.
+- Add support for querying individual entries.
+
+---
+Changes since v1:
+
+- Use struct sockaddr_storage for local_ip and remote_ip fields in vxlan_setup_config,
+  and update the vxlan_fill_info_data callback accordingly.
+- Abstract topology address parameters into helper functions.
+- Add UDP connect() call to verify remote reachability before data transmission.
+- Check interface address route synchronization via ip_route_check() before testing
+  to avoid IP_INADDRERRORS drops.
+
+
+
+---
+Changes since v1:
+
+- Log recv() EAGAIN status for debugging
+- Correct spelling error "recieve" to "receive"
+
+---
+Changes since v1:
+
+- Refactor socket address setup to use the existing assign_sockaddr_vars() helper
+- Treat read() timeout (EAGAIN) as error and return immediately.
+- Correct spelling error "recieve" to "receive"
